@@ -27,6 +27,32 @@ VARIANTS = {
     "Full":     {"minutes": 60, "review": 10, "new": 15, "conversation": 20, "shadowing": 10, "recap": 5},
 }
 BLOCK_ORDER = ["review", "new", "conversation", "shadowing", "recap"]
+# Learner preferences for the next lesson (set in the app, stored by the sheet API).
+PACE_RATE = {"Slow": "-20%", "Normal": "-8%", "Native": "0%"}   # Spanish speaking rate
+PREFS_DEFAULT = {"topic": "", "pace": "Normal", "focus": "balanced", "keep": False}
+FOCUS_SHARE = 0.25  # "focus" moves this share of an episode's minutes into the chosen block
+
+
+def adjust_variants(variants, focus):
+    """Shift time toward the block the learner asked for. Totals and the recap never change."""
+    target = {"conversation": "conversation", "review": "review", "new": "new"}.get(focus)
+    if not target:
+        return variants
+    out = {}
+    for name, cfg in variants.items():
+        cfg = dict(cfg)
+        donors = [b for b in ("review", "new", "conversation", "shadowing") if b != target and cfg[b] > 0]
+        move = round(cfg["minutes"] * FOCUS_SHARE)
+        pool = sum(cfg[b] for b in donors)
+        if donors and pool > 0:
+            moved = 0
+            for b in donors:
+                take = min(cfg[b], round(move * cfg[b] / pool))
+                cfg[b] -= take
+                moved += take
+            cfg[target] += moved
+        out[name] = cfg
+    return out
 HE_NAMES = {"Mini": "קצר מאוד", "Short": "קצר", "Standard": "רגיל", "Full": "מלא"}
 RATE = 24000  # audio sample rate (Hz)
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Jerusalem"))
@@ -132,6 +158,25 @@ def stage_for(session):
 def week_theme(when=None):
     when = when or datetime.now(TZ)
     return THEMES[when.isocalendar()[1] % len(THEMES)]
+
+
+def load_prefs(sample):
+    if sample:
+        today = fetch_today(True)
+        raw = {"topic": today.get("requested_topic", ""), "pace": today.get("pace", "Normal"), "focus": today.get("focus", "balanced")}
+    else:
+        raw = api_get("getPreferences")
+    prefs = dict(PREFS_DEFAULT)
+    prefs.update({k: v for k, v in (raw or {}).items() if k in PREFS_DEFAULT and v is not None})
+    if prefs["pace"] not in PACE_RATE:
+        prefs["pace"] = "Normal"
+    prefs["topic"] = str(prefs["topic"] or "").strip()[:200]
+    return prefs
+
+
+def lesson_theme(prefs, when=None):
+    """The learner's requested topic wins; otherwise the theme of the week. Returns (key, description)."""
+    return ("request", prefs["topic"]) if prefs.get("topic") else week_theme(when)
 
 
 def word_key(w):
@@ -241,7 +286,7 @@ def mock_refill(candidates, need):
     return {"words": words}
 
 
-def refill_vocab(mock, sample, dry_run=False):
+def refill_vocab(mock, sample, dry_run=False, theme=None):
     """Top up the queue with a strategic batch when it is low. Returns the list of cards added (or previewed)."""
     if sample:
         today = fetch_today(True)
@@ -256,11 +301,11 @@ def refill_vocab(mock, sample, dry_run=False):
     if want <= 0:
         print("    warning: Vocab has no free rows; cannot add new words")
         return []
-    stage, theme = stage_for(state.get("session")), week_theme()
+    stage, theme = stage_for(state.get("session")), theme or week_theme()
     mix = dict(stage["mix"])
     if want < REFILL_BATCH:  # scale the mix down when the sheet is nearly full
         mix = {l: round(n * want / REFILL_BATCH) for l, n in mix.items()}
-    print(f"    stage {stage['name']}; theme of the week: {theme[0]}; mix {mix}")
+    print(f"    stage {stage['name']}; theme: {'requested topic' if theme[0] == 'request' else theme[0]}; mix {mix}")
     known = {norm_word(w) for w in state["words"]}
     keys = {str(k).lower() for k in state.get("keys", [])}
     freq, cursor = load_freq(sample), int(state.get("freq_cursor") or 0)
@@ -331,6 +376,11 @@ SEGMENT FORMAT
 Every lesson item is {"word_id": <id or null>, "segments": [ {"v":"he"|"es"|"en", "t":"text", "p":seconds, "spk":"f"|"m"} ]}.
 - v is the language and therefore the voice. NEVER mix languages inside one segment: every Spanish word or
   sentence is its own "es" segment, Hebrew explanations are "he" segments. Use "en" very rarely (a grammar term or cognate).
+- A "he" segment must contain NO Latin letters at all, not even one Spanish word, letter or stress mark like "BON-di".
+  To talk about a Spanish word, end the Hebrew segment (p=0), give the word as its own "es" segment, then continue in a
+  new "he" segment. Do not attach Hebrew prefix letters (ה-, ל-, ב-, ש-, ו-) to a Spanish word: say "המילה" first.
+  Wrong: {"v":"he","t":"שים לב ל-tenés, זו צורת vos"}
+  Right: {"v":"he","t":"שים לב למילה","p":0}, {"v":"es","t":"tenés","p":0}, {"v":"he","t":"זו הצורה של ווֹס.","p":0}
 - p is the silence in seconds AFTER the segment, for the learner to answer or repeat. Use 0 if nothing is expected.
   Typical: 4-6 after a prompt to answer, 3-4 after a Spanish phrase to repeat, 25 for the closing summary.
 - "spk" is optional, only for "es" lines in dialogues ("f" or "m") so two different voices can talk.
@@ -375,7 +425,8 @@ PART2 = """TASK: write three blocks for the same session.
    the same rhythm and intonation.
 3) "recap": exactly one item: a Hebrew instruction to summarise the day aloud in three Spanish sentences (p=25),
    then 3 model Spanish sentences (p=1 each), then a short encouraging Hebrew closing sentence.
-The first scene is set in the "week_theme" situation (the learner is learning words for it this week).
+The first scene is set in the "lesson_theme" situation. If "theme_requested" is true, the learner asked for this topic:
+set at least 4 of the scenes and about half of the shadowing sentences in it.
 If recent errors are given, practise them in one scene and in some shadowing sentences.
 DATA: %s
 Reply with exactly: {"conversation":[...],"shadowing":[...],"recap":[...]}"""
@@ -385,13 +436,15 @@ def slim(words):
     return [{k: w.get(k) for k in ("id", "spanish", "hebrew", "example", "box", "tags")} for w in words]
 
 
-def data_blob(today):
+def data_blob(today, theme=None):
+    theme = theme or week_theme()
     return json.dumps({"session": today["session"],
                        "due": slim(today.get("due", [])),
                        "new": slim(today.get("new", [])),
                        "surprise_review": slim(today.get("surprise", [])),
                        "recent_errors": today.get("errors", []),
-                       "week_theme": week_theme()[1]}, ensure_ascii=False)
+                       "lesson_theme": theme[1],
+                       "theme_requested": theme[0] == "request"}, ensure_ascii=False)
 
 
 def parse_json(text):
@@ -425,6 +478,37 @@ def clean_items(raw, key, allow_empty=False):
     return out
 
 
+LATIN_RUN = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ¿¡][A-Za-zÁÉÍÓÚÜÑáéíóúüñ'’\-]*(?:[\s,]+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ'’\-]*)*[?!.]?")
+
+
+def split_mixed(items):
+    """Safety net for the "never mix languages" rule: move Spanish words out of Hebrew segments into their own
+    "es" segments, so the Hebrew voice never reads Spanish. Returns how many segments were split."""
+    fixed = 0
+    for it in items:
+        out = []
+        for s in it["segments"]:
+            runs = [m for m in LATIN_RUN.finditer(s["t"]) if sum(c.isalpha() for c in m.group()) >= 2] if s["v"] == "he" else []
+            if not runs:
+                out.append(s)
+                continue
+            fixed += 1
+            parts, pos = [], 0
+            for m in runs:
+                he = s["t"][pos:m.start()].rstrip(" -־").lstrip(" ,;:-־")
+                if he.strip(" ,.:;-־\"'"):
+                    parts.append({"v": "he", "t": he.strip(), "p": 0, "spk": None})
+                parts.append({"v": "es", "t": m.group().strip(" -"), "p": 0, "spk": None})
+                pos = m.end()
+            tail = s["t"][pos:].lstrip(" ,;:-־")
+            if tail.strip(" ,.:;-־\"'"):
+                parts.append({"v": "he", "t": tail.strip(), "p": 0, "spk": None})
+            parts[-1]["p"] = s["p"]  # the learner's pause stays after the whole sentence
+            out += parts
+        it["segments"] = out
+    return fixed
+
+
 def lint(items, block):
     for it in items:
         for s in it["segments"]:
@@ -445,10 +529,10 @@ def call_claude(user, system=None, max_tokens=16000):
     return "".join(b.text for b in msg.content if b.type == "text")
 
 
-def write_part(prompt, today, keys, mock_fn, mock, optional=()):
+def write_part(prompt, today, keys, mock_fn, mock, optional=(), theme=None):
     err = None
     for _ in range(2):
-        user = prompt % data_blob(today) + (f"\n\nYour previous reply was rejected ({err}). Return only valid JSON in the required format." if err else "")
+        user = prompt % data_blob(today, theme) + (f"\n\nYour previous reply was rejected ({err}). Return only valid JSON in the required format." if err else "")
         try:
             raw = parse_json(json.dumps(mock_fn(today), ensure_ascii=False) if mock else call_claude(user))
             return {k: clean_items(raw, k, allow_empty=(k in optional)) for k in keys}
@@ -486,13 +570,15 @@ def mock_part2(today):
 
 # ---------------------------------------------------------------- 3. text to speech
 class TTS:
-    def __init__(self, mock, cache_dir):
+    def __init__(self, mock, cache_dir, pace="Normal"):
         self.mock = mock
+        self.min_interval = float(env("TTS_MIN_INTERVAL", "3.2"))  # Azure free tier (F0): about 20 requests a minute
+        self.last = 0.0
         self.cache = pathlib.Path(cache_dir)
         self.cache.mkdir(parents=True, exist_ok=True)
         self.voices = {"he": env("HE_VOICE", "he-IL-AvriNeural"), "en": env("EN_VOICE", "en-US-JennyNeural"),
                        "es_f": env("ES_VOICE_F", "es-AR-ElenaNeural"), "es_m": env("ES_VOICE_M", "es-AR-TomasNeural")}
-        self.rates = {"he": env("HE_RATE", "0%"), "en": "0%", "es": env("ES_RATE", "-8%")}
+        self.rates = {"he": env("HE_RATE", "0%"), "en": "0%", "es": env("ES_RATE") or PACE_RATE.get(pace, "-8%")}
         self.lang = {"he": "he-IL", "es": "es-AR", "en": "en-US"}
         self.chars = 0
 
@@ -515,18 +601,30 @@ class TTS:
                        "Content-Type": "application/ssml+xml",
                        "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "spanish-drive-lessons"}
             url = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
-            for attempt in range(4):
-                r = requests.post(url, headers=headers, data=self.ssml(seg).encode("utf-8"), timeout=60)
-                if r.status_code == 200:
+            for attempt in range(7):
+                wait = self.min_interval - (time.monotonic() - self.last)
+                if wait > 0:
+                    time.sleep(wait)
+                self.last = time.monotonic()
+                try:
+                    r = requests.post(url, headers=headers, data=self.ssml(seg).encode("utf-8"), timeout=(10, 45))
+                except (requests.Timeout, requests.ConnectionError) as e:
+                    print(f"    voice request timed out or dropped ({type(e).__name__}); retry {attempt + 1}")
+                    time.sleep(min(60, 5 * 2 ** attempt))
+                    continue
+                if r.status_code == 200 and r.content:
                     path.write_bytes(r.content)
                     self.chars += len(seg["t"])
                     break
-                if r.status_code in (429, 500, 502, 503):
-                    time.sleep(2 ** attempt)
+                if r.status_code in (429, 500, 502, 503, 504):
+                    ra = r.headers.get("Retry-After", "")
+                    delay = float(ra) if ra.replace(".", "", 1).isdigit() else min(60, 5 * 2 ** attempt)
+                    print(f"    voice service busy ({r.status_code}); waiting {delay:.0f}s")
+                    time.sleep(delay)
                     continue
                 sys.exit(f"Azure TTS error {r.status_code}: {r.text[:200]}")
             else:
-                sys.exit("Azure TTS kept failing; try again later.")
+                sys.exit("Azure TTS kept failing; try again later. Clips made so far are cached for the next run.")
         return AudioSegment.from_file(path, format="mp3")
 
 
@@ -592,21 +690,25 @@ def main():
     ap.add_argument("--variants", default=",".join(VARIANTS))
     ap.add_argument("--words-preview", action="store_true", help="show the next batch of new words without writing them, then stop")
     args = ap.parse_args()
+    prefs = load_prefs(args.sample)
+    theme = lesson_theme(prefs)
 
     if args.words_preview:
         print("Previewing the next batch of new words (nothing is written to the sheet)")
-        refill_vocab(args.mock, args.sample, dry_run=True)
+        refill_vocab(args.mock, args.sample, dry_run=True, theme=theme)
         return
 
     slug = env("FEED_SLUG", "test" if args.mock else None, required=True)
     base_url = env("SITE_BASE_URL", "http://localhost:8000" if args.mock else None, required=True).rstrip("/")
     names = [v.strip() for v in args.variants.split(",") if v.strip() in VARIANTS]
+    variants = adjust_variants(VARIANTS, prefs["focus"])
+    print(f"Preferences: topic {prefs['topic'] or '(theme of the week: ' + theme[0] + ')'}; pace {prefs['pace']}; focus {prefs['focus']}")
 
     print("0/5 checking for new words")
     if env("SKIP_REFILL"):
         print("    skipped (SKIP_REFILL is set)")
     else:
-        refill_vocab(args.mock, args.sample)
+        refill_vocab(args.mock, args.sample, theme=theme)
 
     print("1/5 reading today's words")
     today = fetch_today(args.sample)
@@ -614,13 +716,16 @@ def main():
 
     print("2/5 writing the lesson script")
     blocks = {}
-    blocks.update(write_part(PART1, today, ["review", "new"], mock_part1, args.mock, optional=("review", "new")))
-    blocks.update(write_part(PART2, today, ["conversation", "shadowing", "recap"], mock_part2, args.mock))
+    blocks.update(write_part(PART1, today, ["review", "new"], mock_part1, args.mock, optional=("review", "new"), theme=theme))
+    blocks.update(write_part(PART2, today, ["conversation", "shadowing", "recap"], mock_part2, args.mock, theme=theme))
+    split = sum(split_mixed(v) for v in blocks.values())
+    if split:
+        print(f"    moved Spanish words out of {split} Hebrew segments into their own Spanish segments")
     for k, v in blocks.items():
         lint(v, k)
 
     print("3/5 recording audio (cached clips are reused)")
-    tts = TTS(args.mock, env("TTS_CACHE", "tts_cache"))
+    tts = TTS(args.mock, env("TTS_CACHE", "tts_cache"), prefs["pace"])
     rendered = {k: [(it, render_item(it, tts)) for it in items] for k, items in blocks.items()}
     for k, v in rendered.items():
         print(f"    {k}: {len(v)} items, {sum(len(s) for _, s in v) / 60000:.1f} min available")
@@ -633,9 +738,11 @@ def main():
     date = datetime.now(TZ).strftime("%Y-%m-%d")
     words = {w["id"]: {"id": w["id"], "spanish": w["spanish"], "hebrew": w["hebrew"]}
              for w in today.get("due", []) + today.get("new", [])}
-    episodes, manifest = [], {"date": date, "session": today["session"], "variants": {}}
+    episodes, manifest = [], {"date": date, "session": today["session"], "variants": {},
+                              "topic": theme[1], "topic_requested": theme[0] == "request",
+                              "pace": prefs["pace"], "focus": prefs["focus"]}
     for n, name in enumerate(names):
-        audio, used = build_variant(VARIANTS[name], rendered)
+        audio, used = build_variant(variants[name], rendered)
         fname = f"{date}-s{today['session']}-{name.lower()}.mp3"
         audio.set_channels(1).export(out / "audio" / fname, format="mp3", bitrate="48k")
         secs = round(len(audio) / 1000)
@@ -656,6 +763,12 @@ def main():
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     if not args.mock:
         print(f"    new TTS characters this run: {tts.chars}")
+    if prefs["topic"] and not args.sample:
+        if args.mock:
+            print("    (mock) would mark the requested topic as used")
+        else:
+            r = api_post("markPreferencesUsed", topic=prefs["topic"])
+            print("    requested topic used; " + ("cleared for next time" if r.get("cleared") else "kept (keep is on, or a new topic was set)"))
     print(f"Done. Feed: {base_url}/{slug}/feed.xml")
 
 

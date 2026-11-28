@@ -77,6 +77,19 @@ Each run first reads `wordState` (read-only). If fewer than 30 new words are wai
 - **Preview without writing anything:** `python generate.py --words-preview` (or `--mock --sample --words-preview` with no keys).
 - Fix any Hebrew directly in the Vocab tab. `sample_freq.txt` holds the first 120 lines of the list, for test runs.
 
+## Your choices for the next lesson
+The app's **שיעור** tab saves a topic, a pace and a focus (`getPreferences`). Each run reads them:
+- **Topic** replaces the weekly theme: at least 4 conversation scenes, about half the shadowing, and the 6 theme words.
+- **Pace** sets the Spanish voice speed: Slow -20%, Normal -8%, Native 0% (`ES_RATE` overrides it).
+- **Focus** moves a quarter of each episode's minutes into conversation, review or new words. Totals and the recap stay.
+After publishing, the run calls `markPreferencesUsed`, which clears topic and focus unless "keep" is on.
+
+## Language safety net and the free voice tier
+- Spanish words that slip into a Hebrew segment are moved into their own Spanish segment before recording (the log says
+  how many), so the Hebrew voice never reads Spanish.
+- Azure's free tier allows about 20 requests a minute: requests are spaced (`TTS_MIN_INTERVAL`, default 3.2 s), and
+  timeouts and "busy" answers are retried. Clips are cached, and the cache is saved even when a run fails.
+
 ## What it writes
 `site/<slug>/feed.xml`, `site/<slug>/audio/*.mp3`, and `site/<slug>/manifest.json`
 (which words each episode contained; the app's after-drive check-in will use it).

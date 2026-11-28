@@ -17,6 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90   # the free voice tier is slow (about 20 clips a minute); a first full lesson can take 20-30 min
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -34,7 +35,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Restore the voice-clip cache (saves text-to-speech cost)
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tts_cache
           key: tts-${{ github.run_id }}
@@ -50,6 +51,13 @@ jobs:
           SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
           FEED_SLUG: ${{ secrets.FEED_SLUG }}
           SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}
+
+      - name: Save the voice-clip cache (also when the run failed, so finished clips are not paid for twice)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: tts_cache
+          key: tts-${{ github.run_id }}
 
       - uses: actions/upload-pages-artifact@v3
         with:
