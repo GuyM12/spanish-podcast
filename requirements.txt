@@ -1,0 +1,4 @@
+requests>=2.31
+pydub>=0.25
+anthropic>=0.40
+audioop-lts>=0.2; python_version >= "3.13"

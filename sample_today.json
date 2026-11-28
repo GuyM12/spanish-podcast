@@ -1,0 +1,25 @@
+{
+  "session": 6,
+  "lesson": "Full",
+  "due": [
+    {"id": 1, "spanish": "che", "hebrew": "היי / אחי (פנייה לחבר)", "example": "Che, ¿cómo andás?", "box": 1, "tags": "lunfardo;discourse"},
+    {"id": 2, "spanish": "bondi", "hebrew": "אוטובוס (עירוני)", "example": "Tomo el bondi todos los días.", "box": 3, "tags": "lunfardo;transport"},
+    {"id": 3, "spanish": "guita", "hebrew": "כסף", "example": "No tengo guita.", "box": 2, "tags": "lunfardo;money"},
+    {"id": 7, "spanish": "decime", "hebrew": "תגיד לי / תגידי לי", "example": "Decime la verdad.", "box": 1, "tags": "voseo;imperative"},
+    {"id": 8, "spanish": "mirá", "hebrew": "תראה / תראי", "example": "Mirá, no sé qué hacer.", "box": 2, "tags": "voseo;imperative"},
+    {"id": 10, "spanish": "laburo", "hebrew": "עבודה", "example": "Tengo mucho laburo hoy.", "box": 1, "tags": "lunfardo;work"},
+    {"id": 16, "spanish": "quilombo", "hebrew": "בלגן", "example": "¡Qué quilombo hay en el centro!", "box": 1, "tags": "lunfardo"},
+    {"id": 17, "spanish": "copado", "hebrew": "מגניב / אחלה", "example": "Este lugar está muy copado.", "box": 2, "tags": "lunfardo;adjective"}
+  ],
+  "new": [
+    {"id": 13, "spanish": "pibe", "hebrew": "בחור / ילד", "example": "Ese pibe es muy simpático.", "box": 1, "tags": "lunfardo;people"},
+    {"id": 14, "spanish": "piba", "hebrew": "בחורה / ילדה", "example": "La piba es mi amiga.", "box": 1, "tags": "lunfardo;people"},
+    {"id": 26, "spanish": "subte", "hebrew": "רכבת תחתית", "example": "Voy al centro en subte.", "box": 1, "tags": "transport"}
+  ],
+  "surprise": [],
+  "heard_in_car": [],
+  "errors": [
+    {"session": 5, "error_type": "voseo", "example": "tú tienes -> vos tenés", "count": 2, "note": ""},
+    {"session": 5, "error_type": "stress", "example": "teléfono stressed on the last syllable", "count": 2, "note": ""}
+  ]
+}

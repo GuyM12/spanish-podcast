@@ -1,0 +1,8 @@
+node_modules/
+.venv/
+__pycache__/
+site/
+tts_cache/
+.clasp.json
+.feed_slug
+*.log
